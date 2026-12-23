@@ -11,6 +11,8 @@ export default function WalletModal({ onConnected, onClose }) {
   const firefox = navigator.userAgent.includes('Firefox');
   const store = firefox ? 'Firefox Add-ons' : 'Chrome Web Store';
 
+  const close = () => (dialog.current.close ? dialog.current.close() : onClose());
+
   const load = useCallback(() => {
     getSupportedWallets()
       .then(list => setWallets([...list].sort((a, b) => b.isAvailable - a.isAvailable)))
@@ -43,13 +45,13 @@ export default function WalletModal({ onConnected, onClose }) {
   return (
     <dialog
       ref={dialog} aria-labelledby="wallet-h" onClose={onClose}
-      onClick={e => e.target === e.currentTarget && onClose()}
+      onClick={e => e.target === e.currentTarget && close()}
       className="sheet-dialog w-[440px] max-h-[85dvh] overflow-y-auto rounded-2xl bg-surface p-0 text-ink shadow-dialog"
     >
       <div className="p-6">
         <div className="flex items-start justify-between gap-3">
           <h2 id="wallet-h" tabIndex={-1} autoFocus className="text-2xl font-bold tracking-tight">{installing ? 'Install Freighter' : 'Connect a wallet'}</h2>
-          <button type="button" id="wallet-modal-close" className="icon-btn -mr-2 -mt-2" aria-label="Close" onClick={onClose}><X size={20} aria-hidden="true" /></button>
+          <button type="button" id="wallet-modal-close" className="icon-btn -mr-2 -mt-2" aria-label="Close" onClick={close}><X size={20} aria-hidden="true" /></button>
         </div>
 
         {installing ? (

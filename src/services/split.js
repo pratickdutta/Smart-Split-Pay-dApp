@@ -46,13 +46,17 @@ export function amountError(total, people) {
 /** Plain wording for a failed transfer. Raw SDK errors stay in the console. */
 export function failureReason(error) {
   const msg = `${error?.message || ''} ${JSON.stringify(error?.response?.data || '')}`.toLowerCase();
+  // The app's own messages come first: "rejected the transaction" also matches /reject/.
+  if (/failed on the network|network rejected the transaction/.test(msg)) return 'The network rejected this payment. No XLM was sent to this person.';
+  if (/too_late|too long and expired/.test(msg)) return 'The approval took too long and expired. Try again.';
+  // Error codes of the native asset contract.
+  if (/error\(contract, #10\)/.test(msg)) return 'Your balance is too low for this payment.';
+  if (/error\(contract, #14\)/.test(msg)) return 'This address is new and needs a first payment of at least 1 XLM.';
   if (/reject|declin|denied|cancel|closed/.test(msg)) return 'You did not approve this payment. No XLM was sent.';
   if (/underfunded|insufficient|resulting balance is not within/.test(msg)) return 'Your balance is too low for this payment.';
   if (/account entry is missing|account does not exist|no account/.test(msg)) return 'This account does not exist on testnet yet. Ask the payee to fund it, then try again.';
-  if (/too_late|expired/.test(msg)) return 'The approval took too long and expired. Try again.';
   if (/not installed|not connected|locked|extension/.test(msg)) return 'Your wallet did not respond. Unlock it, then try again.';
   if (/network error|fetch|timeout/.test(msg)) return 'Could not reach the Stellar network. No XLM was sent.';
-  if (/failed on the network|rejected the transaction/.test(msg)) return 'The network rejected this payment. No XLM was sent to this person.';
   return 'This payment did not go through. Try again.';
 }
 

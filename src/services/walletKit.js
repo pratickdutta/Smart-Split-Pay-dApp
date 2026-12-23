@@ -43,10 +43,11 @@ export const getSupportedWallets = async () => {
 /**
  * Sign a transaction XDR with the currently selected wallet.
  */
-export const signWithKit = async (xdr) => {
+export const signWithKit = async (xdr, address) => {
   initKit();
   const { signedTxXdr } = await StellarWalletsKit.signTransaction(xdr, {
     networkPassphrase: KitNetworks.TESTNET,
+    address,
   });
   return signedTxXdr;
 };

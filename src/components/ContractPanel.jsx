@@ -43,33 +43,41 @@ export default function ContractPanel({ publicKey, balance, total, count, onTota
     setPayees(p => p.map((v, j) => (j === i ? (secret ? '' : value) : v)));
   };
 
+  // Leaving while anyone is unpaid loses the record of who was paid.
+  const unfinished = !!run && run.rows.some(r => r.status !== 'paid');
+  useEffect(() => { onRunning(busy ? 'running' : unfinished ? 'unfinished' : 'idle'); }, [busy, unfinished, onRunning]);
+
   useEffect(() => {
-    if (!busy) return;
+    if (!unfinished) return;
     const warn = (e) => e.preventDefault();
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);
-  }, [busy]);
+  }, [unfinished]);
 
   const execute = async (rows, amount) => {
     setBusy(true);
-    onRunning(true);
     setConfirmNew(false);
     setTimeout(() => heading.current?.focus(), 0);
+    const seen = rows.map(r => r.status);
     try {
       await payRows(
         rows,
         (to, onStage) => sacTransfer(publicKey, to, amount, { onStage }),
         (next) => {
           setRun({ rows: next, share: amount });
-          const i = next.findIndex(r => ['signing', 'failed'].includes(r.status));
-          if (next[i]?.status === 'signing') setAnnounce(`Approve the payment to payee ${i + 1} in your wallet.`);
-          if (next[i]?.status === 'failed') setAnnounce(`Payee ${i + 1} not paid. ${failureReason(next[i].error)}`);
+          next.forEach((r, i) => {
+            if (seen[i] === r.status) return;
+            seen[i] = r.status;
+            if (r.status === 'signing') setAnnounce(`Approve the payment to payee ${i + 1} in your wallet.`);
+            if (r.status === 'paid') setAnnounce(`Payee ${i + 1} paid.`);
+            if (r.status === 'failed') setAnnounce(`Payee ${i + 1} not paid. ${failureReason(r.error)}`);
+            if (r.status === 'unconfirmed') setAnnounce(`Payee ${i + 1} not confirmed. Check the explorer before you pay again.`);
+          });
           if (next.every(r => r.status === 'paid')) setAnnounce('Everyone is paid.');
         },
       );
     } finally {
       setBusy(false);
-      onRunning(false);
       onFinished();
     }
   };
@@ -102,7 +110,7 @@ export default function ContractPanel({ publicKey, balance, total, count, onTota
         <Run
           run={run} busy={busy} heading={heading} confirmNew={confirmNew}
           onRetry={() => execute(run.rows, run.share)}
-          onEdit={() => setRun(null)}
+          onEdit={() => { setRun(null); setTimeout(() => document.querySelector('h1')?.focus(), 0); }}
           onNew={() => (run.rows.every(r => r.status === 'paid') || confirmNew ? startOver() : setConfirmNew(true))}
           onKeep={() => setConfirmNew(false)}
         />

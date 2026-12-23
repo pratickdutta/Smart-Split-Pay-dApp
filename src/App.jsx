@@ -21,6 +21,8 @@ const saved = () => {
   return address;
 };
 
+const focusHeading = () => setTimeout(() => document.querySelector('h1')?.focus(), 0);
+
 const STEPS = [
   ['Connect a wallet', 'Use Freighter, LOBSTR, Albedo or xBull.'],
   ['Add the addresses', 'Enter the total and one Stellar address for each person you are paying.'],
@@ -37,7 +39,7 @@ export default function App() {
   const [publicKey, setPublicKey] = useState(saved);
   const [balance, setBalance] = useState({ state: 'loading' });
   const [picking, setPicking] = useState(false);
-  const [running, setRunning] = useState(false);
+  const [runState, setRunState] = useState('idle');
   const [version, setVersion] = useState(0);
   // Landing example values. They carry over only when the visitor edits them.
   const [split, setSplit] = useState(() => ({ total: publicKey ? '' : '120', people: 4, edited: false }));
@@ -61,6 +63,7 @@ export default function App() {
     setBalance({ state: 'loading' });
     if (!split.edited) setSplit({ total: '', people: 4, edited: false });
     setPublicKey(address);
+    focusHeading();
   };
 
   const disconnect = () => {
@@ -68,6 +71,8 @@ export default function App() {
     ['smartsplit_address', 'smartsplit_walletType', 'smartsplit_events'].forEach(k => localStorage.removeItem(k));
     setPublicKey(null);
     setSplit({ total: '120', people: 4, edited: false });
+    setRunState('idle');
+    focusHeading();
   };
 
   const setTotal = (total) => setSplit(s => ({ ...s, total, edited: true }));
@@ -85,7 +90,7 @@ export default function App() {
           <span className="rounded border border-control px-2 py-0.5 text-sm font-medium text-ink-2">Testnet</span>
         </div>
         {publicKey
-          ? <WalletConnect publicKey={publicKey} onDisconnect={disconnect} running={running} />
+          ? <WalletConnect publicKey={publicKey} onDisconnect={disconnect} runState={runState} />
           : <button type="button" className="btn btn-secondary hidden sm:inline-flex" onClick={() => setPicking(true)}>Connect wallet</button>}
       </header>
 
@@ -96,7 +101,7 @@ export default function App() {
               <ContractPanel
                 key={publicKey} publicKey={publicKey} balance={balance}
                 total={split.total} count={split.people} onTotal={setTotal} onCount={setPeople}
-                onFinished={refresh} onRunning={setRunning}
+                onFinished={refresh} onRunning={setRunState}
               />
             </div>
             {/* Below 1024px the balance sits above the form and payments below it. */}

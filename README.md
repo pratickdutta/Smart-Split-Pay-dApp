@@ -63,7 +63,7 @@ Get test XLM at [lab.stellar.org/account/fund](https://lab.stellar.org/account/f
 
 ## Environment
 
-`VITE_CONTRACT_ID` (optional): asset contract to call. Defaults to the testnet XLM contract. `VITE_` values are public.
+None.
 
 ## Build and test
 
@@ -81,6 +81,7 @@ Any static host. On Vercel: framework Vite, output `dist`.
 
 - Testnet only.
 - One signature per payee.
+- The run is held in memory: after closing the page, check the explorer before splitting again.
 - An unconfirmed payment must be checked on the explorer by hand; the app will not resend it.
 - The contract in `contracts/` is incomplete and undeployed.
 - The JavaScript bundle is large, mostly the Stellar SDK and wallet kit.
