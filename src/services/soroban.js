@@ -14,7 +14,6 @@ import {
   Contract,
   nativeToScVal,
   Address,
-  scValToNative,
 } from '@stellar/stellar-sdk';
 import { signWithKit } from './walletKit';
 
@@ -35,7 +34,6 @@ export const classifyError = (error) => {
 
   // 1. Wallet not found / not installed
   if (
-    msg.includes('user_closed') ||
     msg.includes('not installed') ||
     msg.includes('not connected') ||
     msg.includes('freighter') ||
@@ -50,6 +48,7 @@ export const classifyError = (error) => {
 
   // 2. User rejected / cancelled
   if (
+    msg.includes('user_closed') ||
     msg.includes('reject') ||
     msg.includes('cancel') ||
     msg.includes('denied') ||
@@ -84,7 +83,10 @@ export const classifyError = (error) => {
 
 // ─── CONTRACT CALL (simulate → sign → submit → poll) ─────────────────────────
 
-export const callContract = async (publicKey, fnName, args = []) => {
+const unconfirmed = (hash) =>
+  Object.assign(new Error('Sent, but not confirmed yet. Check the explorer before paying again.'), { hash, unconfirmed: true });
+
+export const callContract = async (publicKey, fnName, args = [], { sign = signWithKit, onStage = () => {} } = {}) => {
   const account = await sorobanServer.getAccount(publicKey);
   const contract = new Contract(CONTRACT_ID);
 
@@ -93,7 +95,7 @@ export const callContract = async (publicKey, fnName, args = []) => {
     networkPassphrase: Networks.TESTNET,
   })
     .addOperation(contract.call(fnName, ...args))
-    .setTimeout(30)
+    .setTimeout(120)
     .build();
 
   // Simulate first
@@ -103,83 +105,49 @@ export const callContract = async (publicKey, fnName, args = []) => {
   }
 
   const preparedTx = rpc.assembleTransaction(tx, simResult).build();
-  const signedXdr = await signWithKit(preparedTx.toXDR());
+  onStage('signing');
+  const signedXdr = await sign(preparedTx.toXDR());
   const signedTx = TransactionBuilder.fromXDR(signedXdr, Networks.TESTNET);
 
-  const sendResult = await sorobanServer.sendTransaction(signedTx);
+  onStage('sending');
+  const hash = signedTx.hash().toString('hex');
+  let sendResult;
+  try {
+    sendResult = await sorobanServer.sendTransaction(signedTx);
+  } catch {
+    throw unconfirmed(hash); // the request may have reached the network
+  }
   if (sendResult.status === 'ERROR') {
-    throw new Error(`Submission error: ${JSON.stringify(sendResult.errorResultXdr)}`);
+    throw new Error('The network rejected the transaction.');
   }
 
-  // Poll for confirmation (up to 15 attempts × 2s = 30s)
-  let getResult;
-  let attempts = 0;
-  do {
+  // Poll for confirmation (up to 30 attempts × 2s)
+  for (let attempt = 0; attempt < 30; attempt++) {
     await new Promise((r) => setTimeout(r, 2000));
-    getResult = await sorobanServer.getTransaction(sendResult.hash);
-    attempts++;
-  } while (
-    getResult.status === rpc.Api.GetTransactionStatus.NOT_FOUND &&
-    attempts < 15
-  );
-
-  if (getResult.status === rpc.Api.GetTransactionStatus.SUCCESS) {
-    const returnVal = getResult.returnValue ? scValToNative(getResult.returnValue) : null;
-    return { hash: sendResult.hash, result: returnVal };
+    let got;
+    try {
+      got = await sorobanServer.getTransaction(hash);
+    } catch {
+      continue;
+    }
+    if (got.status === rpc.Api.GetTransactionStatus.SUCCESS) return { hash };
+    if (got.status === rpc.Api.GetTransactionStatus.FAILED) throw new Error('The transaction failed on the network.');
   }
 
-  throw new Error(`Transaction failed with status: ${getResult.status}`);
+  throw unconfirmed(hash);
 };
 
 // ─── SAC TRANSFER ─────────────────────────────────────────────────────────────
 
-/**
- * Transfer XLM via the Soroban Native Asset Contract (SAC).
- * This is the Yellow Belt "contract called from frontend" proof.
- */
-export const sacTransfer = async (senderPublicKey, recipientPublicKeys, amountXlmSplit) => {
-  const amountStroops = BigInt(Math.round(parseFloat(amountXlmSplit) * 1e7));
-
-  let lastHash = null;
-
-  for (const recipient of recipientPublicKeys) {
-    const args = [
-      nativeToScVal(Address.fromString(senderPublicKey), { type: 'address' }),
+/** Transfer XLM to one recipient via the Soroban Native Asset Contract. */
+export const sacTransfer = (sender, recipient, stroops, options) =>
+  callContract(
+    sender,
+    'transfer',
+    [
+      nativeToScVal(Address.fromString(sender), { type: 'address' }),
       nativeToScVal(Address.fromString(recipient), { type: 'address' }),
-      nativeToScVal(amountStroops, { type: 'i128' }),
-    ];
-    const res = await callContract(senderPublicKey, 'transfer', args);
-    lastHash = res.hash;
-  }
-
-  return { hash: lastHash };
-};
-
-// ─── EVENTS ──────────────────────────────────────────────────────────────────
-
-export const fetchContractEvents = async () => {
-  try {
-    const latest = await sorobanServer.getLatestLedger();
-    const startLedger = Math.max(1, latest.sequence - 5000);
-
-    const response = await sorobanServer.getEvents({
-      startLedger,
-      filters: [{ type: 'contract', contractIds: [CONTRACT_ID] }],
-      limit: 20,
-    });
-
-    return (response.events || []).map((ev) => ({
-      id: ev.id,
-      ledger: ev.ledger,
-      topics: ev.topic.map((t) => {
-        try { return scValToNative(t); } catch { return String(t); }
-      }),
-      value: (() => {
-        try { return scValToNative(ev.value); } catch { return null; }
-      })(),
-      timestamp: new Date(ev.ledgerClosedAt || Date.now()).toLocaleTimeString(),
-    }));
-  } catch {
-    return [];
-  }
-};
+      nativeToScVal(stroops, { type: 'i128' }),
+    ],
+    options
+  );

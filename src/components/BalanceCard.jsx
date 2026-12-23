@@ -1,121 +1,36 @@
-import { TrendingUp, RefreshCw } from 'lucide-react';
+import { ExternalLink, RefreshCw } from 'lucide-react';
+import { formatXlm } from '../services/format';
 
-export default function BalanceCard({ balance, publicKey, isLoading }) {
+/** balance: { state: 'loading' | 'ok' | 'error' | 'unfunded', value, refreshing } */
+export default function BalanceCard({ balance, onRefresh }) {
+  const { state, value, refreshing } = balance;
   return (
-    <div
-      className="relative rounded-2xl overflow-hidden"
-      style={{
-        background: 'linear-gradient(135deg, #0a1628 0%, #0f1d35 50%, #130d2e 100%)',
-        border: '1px solid rgba(0,212,255,0.15)',
-        boxShadow: '0 0 40px rgba(0,212,255,0.08), 0 20px 60px rgba(0,0,0,0.4)',
-      }}
-    >
-      {/* Background glows */}
-      <div
-        className="absolute -top-16 -right-16 w-48 h-48 rounded-full pointer-events-none"
-        style={{
-          background: 'radial-gradient(circle, rgba(0,212,255,0.12) 0%, transparent 70%)',
-          filter: 'blur(20px)',
-        }}
-      />
-      <div
-        className="absolute -bottom-12 -left-12 w-40 h-40 rounded-full pointer-events-none"
-        style={{
-          background: 'radial-gradient(circle, rgba(124,58,237,0.12) 0%, transparent 70%)',
-          filter: 'blur(20px)',
-        }}
-      />
-
-      {/* Subtle grid texture overlay */}
-      <div
-        className="absolute inset-0 pointer-events-none opacity-30"
-        style={{
-          backgroundImage: 'linear-gradient(rgba(0,212,255,0.03) 1px, transparent 1px), linear-gradient(90deg, rgba(0,212,255,0.03) 1px, transparent 1px)',
-          backgroundSize: '30px 30px',
-        }}
-      />
-
-      {/* Content */}
-      <div className="relative z-10 p-6">
-        <div className="flex items-start justify-between mb-6">
-          <div>
-            <p
-              className="text-xs font-semibold uppercase tracking-widest mb-1"
-              style={{ color: 'rgba(0,212,255,0.7)' }}
-            >
-              Total Balance
-            </p>
-            <p className="text-xs" style={{ color: 'rgba(255,255,255,0.3)' }}>
-              Stellar Testnet
-            </p>
-          </div>
-          <div
-            className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg"
-            style={{
-              background: 'rgba(16,185,129,0.1)',
-              border: '1px solid rgba(16,185,129,0.2)',
-            }}
-          >
-            <TrendingUp className="w-3 h-3" style={{ color: '#10b981' }} />
-            <span className="text-xs font-semibold" style={{ color: '#10b981' }}>Active</span>
-          </div>
-        </div>
-
-        {/* Balance display */}
-        <div className="mb-6">
-          <div className="flex items-end gap-3 h-14">
-            {isLoading ? (
-              <div className="h-12 w-48 rounded-lg shimmer" style={{ background: 'rgba(0,212,255,0.1)', backgroundImage: 'linear-gradient(90deg, rgba(0,212,255,0.05) 0%, rgba(0,212,255,0.15) 50%, rgba(0,212,255,0.05) 100%)', backgroundSize: '200% 100%' }} />
-            ) : (
-              <>
-                <span
-                  className="font-display font-bold text-5xl leading-none"
-                  style={{
-                    background: 'linear-gradient(135deg, #ffffff 0%, rgba(0,212,255,0.9) 100%)',
-                    WebkitBackgroundClip: 'text',
-                    WebkitTextFillColor: 'transparent',
-                    backgroundClip: 'text',
-                  }}
-                >
-                  {balance}
-                </span>
-                <span
-                  className="font-display font-bold text-xl mb-1"
-                  style={{ color: 'rgba(0,212,255,0.6)' }}
-                >
-                  XLM
-                </span>
-              </>
-            )}
-          </div>
-        </div>
-
-        {/* Bottom info row */}
-        <div
-          className="flex items-center justify-between pt-4"
-          style={{ borderTop: '1px solid rgba(255,255,255,0.06)' }}
-        >
-          <div className="flex items-center gap-2">
-            <div
-              className="w-6 h-6 rounded-full flex items-center justify-center"
-              style={{ background: 'rgba(0,212,255,0.1)', border: '1px solid rgba(0,212,255,0.2)' }}
-            >
-              <svg width="10" height="10" viewBox="0 0 24 24" fill="none">
-                <path d="M12 2L2 7L12 12L22 7L12 2Z" stroke="#00d4ff" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"/>
-                <path d="M2 17L12 22L22 17" stroke="#00d4ff" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"/>
-                <path d="M2 12L12 17L22 12" stroke="#00d4ff" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"/>
-              </svg>
-            </div>
-            <span className="text-xs font-mono" style={{ color: 'rgba(255,255,255,0.3)' }}>
-              {publicKey ? `${publicKey.slice(0, 8)}...` : '—'}
-            </span>
-          </div>
-          <div className="flex items-center gap-1.5">
-            <RefreshCw className="w-3 h-3" style={{ color: 'rgba(255,255,255,0.2)' }} />
-            <span className="text-xs" style={{ color: 'rgba(255,255,255,0.2)' }}>Live</span>
-          </div>
-        </div>
+    <section aria-labelledby="balance-h" aria-busy={state === 'loading'}>
+      <div className="flex items-center justify-between border-b border-line pb-1">
+        <h2 id="balance-h" className="text-sm font-medium text-ink-2">Balance</h2>
+        <button type="button" className="icon-btn" aria-label="Refresh balance" onClick={onRefresh}>
+          <RefreshCw size={16} aria-hidden="true" className={refreshing ? 'animate-spin' : ''} />
+        </button>
       </div>
-    </div>
+      <div className="pt-3">
+        {state === 'loading' && <div className="skeleton h-10 w-44" />}
+        {(state === 'ok' || state === 'unfunded') && (
+          <p className="text-[2rem] font-semibold leading-10 [overflow-wrap:anywhere] sm:text-[2.5rem]">
+            {state === 'ok' ? formatXlm(value) : '0'} <span className="text-xl font-medium text-ink-2">XLM</span>
+          </p>
+        )}
+        {state === 'error' && (
+          <p>Could not load your balance. <button type="button" className="btn-text" onClick={onRefresh}>Try again</button></p>
+        )}
+        {state === 'unfunded' && (
+          <div className="mt-3 rounded-lg bg-warn-tint px-4 py-3 text-sm">
+            <p><strong>This account is not funded yet.</strong> Copy your address, get free test XLM, then refresh your balance.</p>
+            <a className="link" href="https://lab.stellar.org/account/fund" target="_blank" rel="noopener noreferrer">
+              Get test XLM <ExternalLink size={14} aria-hidden="true" /><span className="sr-only">(opens in a new tab)</span>
+            </a>
+          </div>
+        )}
+      </div>
+    </section>
   );
 }

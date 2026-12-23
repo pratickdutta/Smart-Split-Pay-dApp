@@ -1,250 +1,274 @@
-/**
- * ContractPanel.jsx — Yellow Belt Soroban contract interaction
- * Calls the Stellar Native Asset Contract (SAC) transfer() function.
- * Shows pending → success/error with classified error messages.
- */
-import { useState } from 'react';
-import { sacTransfer, classifyError, CONTRACT_ID } from '../services/soroban';
+import { useEffect, useRef, useState } from 'react';
+import { Check, Circle, CircleX, Clock, ExternalLink, LoaderCircle, PenLine, TriangleAlert } from 'lucide-react';
+import { sacTransfer } from '../services/soroban';
+import { amountError, failureReason, formatStroops, payeeErrors, payRows, shareStroops, toStroops } from '../services/split';
+import { explorer, formatXlm, shortAddress } from '../services/format';
+import AmountFields, { FieldError } from './AmountFields';
+import SplitBar from './SplitBar';
 
-const EXPLORER_BASE = 'https://stellar.expert/explorer/testnet/tx/';
-const CONTRACT_EXPLORER = `https://stellar.expert/explorer/testnet/contract/${CONTRACT_ID}`;
+const xlm = (stroops) => formatXlm(formatStroops(stroops));
+const people = (n) => `${n} ${n === 1 ? 'person' : 'people'}`;
 
-export default function ContractPanel({ publicKey, onResult }) {
-  const [amount, setAmount] = useState('');
-  const [splitCount, setSplitCount] = useState(2);
-  const [recipients, setRecipients] = useState(['']);
-  const [status, setStatus] = useState('idle'); // idle | pending | success | error
-  const [txHash, setTxHash] = useState('');
-  const [errorInfo, setErrorInfo] = useState(null);
+export default function ContractPanel({ publicKey, balance, total, count, onTotal, onCount, onFinished, onRunning }) {
+  const [payees, setPayees] = useState(Array(9).fill(''));
+  const [touched, setTouched] = useState({});
+  const [secretCleared, setSecretCleared] = useState(null);
+  const [run, setRun] = useState(null); // { rows, share }
+  const [busy, setBusy] = useState(false);
+  const [confirmNew, setConfirmNew] = useState(false);
+  const [announce, setAnnounce] = useState('');
+  const heading = useRef(null);
 
-  const handleTransfer = async (e) => {
-    e.preventDefault();
-    const activeRecipients = recipients.map(r => r.trim()).filter(Boolean);
-    if (!publicKey || activeRecipients.length !== splitCount - 1 || !amount) return;
+  const active = payees.slice(0, count - 1);
+  const errors = payeeErrors(active, publicKey);
+  const stroops = toStroops(total);
+  const share = stroops === null ? 0n : shareStroops(stroops, count);
+  const send = share * BigInt(count - 1);
+  const have = balance.state === 'ok' ? toStroops(balance.value) ?? 0n : null;
+  const overBalance = have !== null && send > have ? `You would send ${xlm(send)} XLM, but your balance is ${xlm(have)} XLM.` : '';
+  const totalError = touched.total ? amountError(total, count) || overBalance : '';
+  const nearlyEmpty = have !== null && send > 0n && !overBalance && have - send < BigInt(10_000_000 + 1_000_000 * (count - 1));
+  const blocked = balance.state === 'unfunded' ? 'Fund your account to make a payment.'
+    : balance.state === 'error' ? 'Load your balance to make a payment.' : '';
 
-    setStatus('pending');
-    setTxHash('');
-    setErrorInfo(null);
+  const payeeMessage = (i) => {
+    if (secretCleared === i) return 'This looks like a secret key, so we cleared it. Never share it. Enter the public address, which starts with G.';
+    if (!touched[i]) return '';
+    return active[i].trim() ? errors[i] : `Enter an address for payee ${i + 1}.`;
+  };
 
+  const setPayee = (i, value) => {
+    const secret = /^\s*S[A-Z2-7]{55}\s*$/i.test(value);
+    setSecretCleared(secret ? i : null);
+    setPayees(p => p.map((v, j) => (j === i ? (secret ? '' : value) : v)));
+  };
+
+  useEffect(() => {
+    if (!busy) return;
+    const warn = (e) => e.preventDefault();
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [busy]);
+
+  const execute = async (rows, amount) => {
+    setBusy(true);
+    onRunning(true);
+    setConfirmNew(false);
+    setTimeout(() => heading.current?.focus(), 0);
     try {
-      const safeDivisor = Math.max(2, parseInt(splitCount, 10) || 2);
-      const splitValue = (parseFloat(amount) / safeDivisor).toFixed(7);
-      const result = await sacTransfer(publicKey, activeRecipients, splitValue);
-      setTxHash(result.hash);
-      setStatus('success');
-      if (onResult) onResult({ type: 'success', hash: result.hash });
-    } catch (err) {
-      const classified = classifyError(err);
-      setErrorInfo(classified);
-      setStatus('error');
-      if (onResult) onResult({ type: 'error', errorType: classified.type });
+      await payRows(
+        rows,
+        (to, onStage) => sacTransfer(publicKey, to, amount, { onStage }),
+        (next) => {
+          setRun({ rows: next, share: });
+          const i = next.findIndex(r => ['signing', 'failed'].includes(r.status));
+          if (next[i]?.status === 'signing') setAnnounce(`Approve the payment to payee ${i + 1} in your wallet.`);
+          if (next[i]?.status === 'failed') setAnnounce(`Payee ${i + 1} not paid. ${failureReason(next[i].error)}`);
+          if (next.every(r => r.status === 'paid')) setAnnounce('Everyone is paid.');
+        },
+      );
+    } finally {
+      setBusy(false);
+      onRunning(false);
+      onFinished();
     }
   };
 
-  const reset = () => {
-    setStatus('idle');
-    setTxHash('');
-    setErrorInfo(null);
+  const submit = (e) => {
+    e.preventDefault();
+    if (blocked || balance.state === 'loading') return;
+    setTouched({ total: true, ...Object.fromEntries(active.map((_, i) => [i, true])) });
+    if (amountError(total, count) || overBalance) return document.getElementById('total').focus();
+    const bad = active.findIndex((p, i) => !p.trim() || errors[i]);
+    if (bad >= 0) return document.getElementById(`payee-${bad}`).focus();
+    const rows = active.map(p => ({ address: p.trim(), status: 'waiting' }));
+    setRun({ rows, share });
+    execute(rows, share);
+  };
+
+  const startOver = () => {
+    setRun(null);
+    setPayees(Array(9).fill(''));
+    setTouched({});
+    setAnnounce('');
+    onTotal('');
+    setTimeout(() => document.getElementById('total')?.focus(), 0);
   };
 
   return (
-    <div
-      className="rounded-3xl overflow-hidden"
-      style={{
-        background: 'rgba(13,20,37,0.7)',
-        backdropFilter: 'blur(20px)',
-        border: '1px solid rgba(124,58,237,0.2)',
-        boxShadow: '0 0 40px rgba(124,58,237,0.06)',
-      }}
-    >
-      {/* Header */}
-      <div className="px-5 pt-5 pb-4" style={{ borderBottom: '1px solid rgba(255,255,255,0.05)' }}>
-        <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded-xl flex items-center justify-center"
-            style={{ background: 'linear-gradient(135deg, #7c3aed 0%, #a855f7 100%)' }}>
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none">
-              <path d="M13 10V3L4 14h7v7l9-11h-7z" stroke="white" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
-          </div>
-          <div>
-            <h3 className="font-display font-bold text-sm" style={{ color: 'var(--text-primary)' }}>
-              Split &amp; Pay
-            </h3>
-            <a
-              href={CONTRACT_EXPLORER}
-              target="_blank"
-              rel="noreferrer"
-              className="text-xs font-mono hover:opacity-80 transition-opacity"
-              style={{ color: 'var(--text-muted)' }}
-            >
-              {CONTRACT_ID.slice(0, 8)}…{CONTRACT_ID.slice(-6)}
-            </a>
-          </div>
-        </div>
-      </div>
-
-      {/* Body */}
-      <div className="p-5 space-y-4">
-
-        {status === 'idle' && (
-          <form onSubmit={handleTransfer} className="space-y-3" id="contract-transfer-form">
-            <div className="flex flex-col sm:flex-row gap-3">
-              <div className="flex-1">
-                <label className="block text-xs font-medium mb-1.5" style={{ color: 'var(--text-secondary)' }}>
-                  Total Bill (XLM)
-                </label>
-                <input
-                  type="number"
-                  value={amount}
-                  onChange={(e) => setAmount(e.target.value)}
-                  placeholder="0.00"
-                  min="0.0000001"
-                  step="any"
-                  required
-                  className="w-full px-3.5 py-2.5 rounded-xl text-sm placeholder-gray-600 outline-none transition-all"
-                  style={{ background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(124,58,237,0.2)', color: 'white' }}
-                />
-              </div>
-              <div className="w-1/3">
-                <label className="block text-xs font-medium mb-1.5" style={{ color: 'var(--text-secondary)' }}>
-                  Divided By
-                </label>
-                <input
-                  type="number"
-                  value={splitCount}
-                  onChange={(e) => {
-                    setSplitCount(e.target.value);
-                    const parsed = parseInt(e.target.value, 10);
-                    // Native HTML validation min="2" catches submit. Here we just ensure N-1 renders safely.
-                    const safeCount = (isNaN(parsed) || parsed < 2) ? 2 : parsed;
-                    setRecipients(prev => {
-                      const updated = [...prev];
-                      while (updated.length < safeCount - 1) updated.push('');
-                      return updated.slice(0, safeCount - 1);
-                    });
-                  }}
-                  min="2"
-                  max="10"
-                  required
-                  className="w-full px-3.5 py-2.5 rounded-xl text-sm placeholder-gray-600 outline-none transition-all text-center"
-                  style={{ background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(124,58,237,0.2)', color: 'white' }}
-                />
-              </div>
-            </div>
-
-            {/* Render N-1 Address Inputs */}
-            {recipients.map((rec, idx) => {
-              const safeDivisor = Math.max(2, parseInt(splitCount, 10) || 2);
+    <div className="sheet">
+      <p role="status" className="sr-only">{announce}</p>
+      {run ? (
+        <Run
+          run={run} busy={busy} heading={heading} confirmNew={confirmNew}
+          onRetry={() => execute(run.rows, run.share)}
+          onEdit={() => setRun(null)}
+          onNew={() => (run.rows.every(r => r.status === 'paid') || confirmNew ? startOver() : setConfirmNew(true))}
+          onKeep={() => setConfirmNew(false)}
+        />
+      ) : (
+        <form id="contract-transfer-form" noValidate onSubmit={submit} className="space-y-6">
+          <h1 tabIndex={-1} className="text-2xl font-bold tracking-tight">Split a bill</h1>
+          <AmountFields
+            total={total} people={count} onTotal={onTotal} onPeople={onCount} error={totalError}
+            onBlurTotal={() => total && setTouched(t => ({ ...t, total: true }))}
+          />
+          {nearlyEmpty && (
+            <Warning>This leaves almost no XLM. Stellar keeps at least 1 XLM in your account and charges a small fee per payment, so some payments may fail.</Warning>
+          )}
+          <fieldset className="space-y-6 border-t border-line pt-6">
+            <legend className="float-left mb-2 w-full text-lg font-semibold">Who are you paying?</legend>
+            {active.map((value, i) => {
+              const message = payeeMessage(i);
               return (
-              <div key={idx}>
-                <label className="block text-xs font-medium mb-1.5" style={{ color: 'var(--text-secondary)' }}>
-                  Payee {idx + 1} Address (gets {(parseFloat(amount || 0) / safeDivisor).toFixed(4)} XLM)
-                </label>
-                <input
-                  type="text"
-                  value={rec}
-                  onChange={(e) => {
-                    const newR = [...recipients];
-                    newR[idx] = e.target.value;
-                    setRecipients(newR);
-                  }}
-                  placeholder="G…"
-                  required
-                  className="w-full px-3.5 py-2.5 rounded-xl text-sm font-mono placeholder-gray-600 outline-none transition-all"
-                  style={{ background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(124,58,237,0.2)', color: 'white' }}
-                />
-              </div>
+                <div key={i} className="clear-both">
+                  <div className="flex justify-between gap-3 text-sm">
+                    <label htmlFor={`payee-${i}`} className="font-medium">Payee {i + 1}</label>
+                    <span className="min-w-0 text-ink-2">{share > 0n ? `${xlm(share)} XLM` : ''}</span>
+                  </div>
+                  <div className="relative mt-2">
+                    <input
+                      id={`payee-${i}`} type="text" placeholder="Address starting with G"
+                      autoComplete="off" autoCapitalize="characters" spellCheck={false} maxLength={80}
+                      value={value} onChange={e => setPayee(i, e.target.value)}
+                      onBlur={() => { setPayee(i, value.trim()); if (value.trim()) setTouched(t => ({ ...t, [i]: true })); }}
+                      aria-invalid={!!message} aria-describedby={message ? `payee-${i}-error` : undefined}
+                      className="field pr-10 font-mono"
+                    />
+                    {value.trim() && !errors[i] && (
+                      <span className="absolute right-3 top-1/2 -translate-y-1/2 text-petrol">
+                        <Check size={16} aria-hidden="true" /><span className="sr-only">Valid address</span>
+                      </span>
+                    )}
+                  </div>
+                  {message && <FieldError id={`payee-${i}-error`}>{message}</FieldError>}
+                </div>
               );
             })}
-
-            <button
-              id="contract-transfer-btn"
-              type="submit"
-              className="w-full mt-2 py-2.5 rounded-xl text-sm font-bold transition-all duration-200 hover:scale-[1.01] hover:brightness-110"
-              style={{
-                background: 'linear-gradient(135deg, #7c3aed 0%, #a855f7 100%)',
-                color: 'white',
-                boxShadow: '0 0 20px rgba(124,58,237,0.3)',
-              }}
-            >
-              ⚡ Atomic Split via Soroban
+          </fieldset>
+          <div className="space-y-4 border-t border-line pt-6">
+            <dl className="flex flex-wrap justify-between gap-x-6 gap-y-2">
+              <div><dt className="text-sm text-ink-2">You send</dt><dd className="font-semibold">{xlm(send)} XLM</dd></div>
+              <div><dt className="text-sm text-ink-2">You keep</dt><dd className="font-semibold">{xlm(stroops === null ? 0n : stroops - send)} XLM</dd></div>
+            </dl>
+            <button id="contract-transfer-btn" type="submit" className="btn btn-primary w-full" disabled={!!blocked || balance.state === 'loading'}>
+              Pay {people(count - 1)}{send > 0n ? ` ${xlm(send)} XLM` : ''}
             </button>
-          </form>
-        )}
-
-        {status === 'pending' && (
-          <div className="py-6 flex flex-col items-center gap-4">
-            {/* Animated ring */}
-            <div className="relative w-14 h-14">
-              <div className="absolute inset-0 rounded-full border-2 border-violet-500/20" />
-              <div className="absolute inset-0 rounded-full border-2 border-t-violet-500 border-r-transparent border-b-transparent border-l-transparent spin-slow" />
-              <div className="absolute inset-2 rounded-full border border-t-purple-400 border-r-transparent border-b-transparent border-l-transparent"
-                style={{ animation: 'spin 1.5s linear infinite reverse' }} />
-            </div>
-            <div className="text-center">
-              <p className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>Submitting to Soroban…</p>
-              <p className="text-xs mt-1" style={{ color: 'var(--text-muted)' }}>Simulating → Signing → Broadcasting</p>
-            </div>
-            {/* Pulse bar */}
-            <div className="w-full rounded-full overflow-hidden" style={{ height: 3, background: 'rgba(124,58,237,0.1)' }}>
-              <div className="h-full rounded-full shimmer" style={{ background: 'linear-gradient(90deg, #7c3aed, #a855f7, #7c3aed)', backgroundSize: '200%' }} />
-            </div>
+            <p className="text-sm text-ink-2">
+              {blocked || (count === 2 ? 'Your wallet will ask you to approve the payment.' : `Your wallet will ask you to approve ${count - 1} payments, one at a time.`)}
+            </p>
           </div>
-        )}
+        </form>
+      )}
+    </div>
+  );
+}
 
-        {status === 'success' && (
-          <div className="space-y-3">
-            <div className="flex items-center gap-2.5 p-3.5 rounded-2xl"
-              style={{ background: 'rgba(16,185,129,0.08)', border: '1px solid rgba(16,185,129,0.2)' }}>
-              <span className="text-xl">✅</span>
-              <div className="flex-1 min-w-0">
-                <p className="text-sm font-semibold" style={{ color: '#10b981' }}>Contract call successful!</p>
-                <p className="text-xs mt-0.5 truncate font-mono" style={{ color: 'var(--text-muted)' }}>{txHash}</p>
-              </div>
-            </div>
-            <a
-              href={`${EXPLORER_BASE}${txHash}`}
-              target="_blank"
-              rel="noreferrer"
-              id="view-on-explorer"
-              className="flex items-center justify-center gap-2 w-full py-2 rounded-xl text-xs font-semibold transition-all hover:brightness-110"
-              style={{ background: 'rgba(16,185,129,0.1)', color: '#10b981', border: '1px solid rgba(16,185,129,0.2)' }}
-            >
-              🔍 View on Stellar Explorer →
-            </a>
-            <button onClick={reset} className="w-full py-2 rounded-xl text-xs font-medium transition-all hover:opacity-80"
-              style={{ background: 'rgba(255,255,255,0.04)', color: 'var(--text-muted)', border: '1px solid rgba(255,255,255,0.06)' }}>
-              New Transfer
-            </button>
-          </div>
-        )}
+function Warning({ children }) {
+  return (
+    <p className="flex gap-3 rounded-lg bg-warn-tint px-4 py-3 text-sm">
+      <TriangleAlert size={20} className="shrink-0 text-warn" aria-hidden="true" />
+      <span>{children}</span>
+    </p>
+  );
+}
 
-        {status === 'error' && errorInfo && (
-          <div className="space-y-3">
-            {/* Classified error card */}
-            <div className="p-3.5 rounded-2xl space-y-1"
-              style={{
-                background: errorInfo.type === 'insufficient_balance'
-                  ? 'rgba(234,179,8,0.08)'
-                  : 'rgba(239,68,68,0.08)',
-                border: `1px solid ${errorInfo.type === 'insufficient_balance' ? 'rgba(234,179,8,0.2)' : 'rgba(239,68,68,0.2)'}`,
-              }}>
-              <p className="text-sm font-semibold"
-                style={{ color: errorInfo.type === 'insufficient_balance' ? '#eab308' : '#f87171' }}>
-                {errorInfo.type === 'wallet_not_found' && '🔌 Wallet Not Found'}
-                {errorInfo.type === 'user_rejected' && '🚫 Cancelled by User'}
-                {errorInfo.type === 'insufficient_balance' && '💸 Insufficient Balance'}
-                {errorInfo.type === 'generic' && '⚠️ Transaction Failed'}
-              </p>
-              <p className="text-xs" style={{ color: 'var(--text-muted)' }}>{errorInfo.message}</p>
-            </div>
-            <button onClick={reset} className="w-full py-2 rounded-xl text-xs font-medium transition-all hover:opacity-80"
-              style={{ background: 'rgba(255,255,255,0.04)', color: 'var(--text-muted)', border: '1px solid rgba(255,255,255,0.06)' }}>
-              Try Again
-            </button>
-          </div>
-        )}
+const STATUS = {
+  waiting: [Circle, 'Waiting', ''],
+  preparing: [LoaderCircle, 'Preparing', 'bg-petrol-tint'],
+  signing: [PenLine, 'Approve in your wallet', 'bg-petrol-tint'],
+  sending: [LoaderCircle, 'Sending', 'bg-petrol-tint'],
+  paid: [Check, 'Paid', ''],
+  failed: [CircleX, 'Not paid', 'bg-danger-tint'],
+  unconfirmed: [Clock, 'Not confirmed', 'bg-warn-tint'],
+};
+
+function Run({ run, busy, heading, confirmNew, onRetry, onEdit, onNew, onKeep }) {
+  const { rows, share } = run;
+  const n = rows.length;
+  const paid = rows.filter(r => r.status === 'paid').length;
+  const unsure = rows.filter(r => r.status === 'unconfirmed').length;
+  const open = rows.filter(r => r.status === 'failed' || r.status === 'waiting');
+  const current = rows.findIndex(r => ['preparing', 'signing', 'sending'].includes(r.status));
+  const lastPaid = rows.map(r => r.status).lastIndexOf('paid');
+
+  let title, sub;
+  if (busy) {
+    title = `Paying ${Math.min(paid + 1, n)} of ${n}`;
+    const state = rows[current]?.status;
+    sub = state === 'signing' ? 'Approve the payment in your wallet.'
+      : state === 'sending' ? `Sending ${xlm(share)} XLM to payee ${current + 1}. This can take up to a minute.`
+      : `Preparing the payment to payee ${current + 1}.`;
+  } else if (paid === n) {
+    title = 'Everyone is paid'; sub = `You sent ${xlm(share * BigInt(n))} XLM to ${people(n)}.`;
+  } else if (unsure) {
+    title = `Check ${unsure} payment${unsure === 1 ? '' : 's'} before you continue`;
+    sub = 'The network did not confirm in time. The money may already have been sent.';
+  } else if (paid) {
+    title = `${paid} of ${n} paid`; sub = `${xlm(share * BigInt(open.length))} XLM was not sent. Paid people will not be paid again.`;
+  } else {
+    title = 'Nobody has been paid yet'; sub = 'No XLM has been sent.';
+  }
+
+  const k = open.length;
+  return (
+    <div className="space-y-6">
+      <div>
+        <h1 ref={heading} tabIndex={-1} className="text-2xl font-bold tracking-tight">{title}</h1>
+        <p className="mt-2 text-ink-2">{sub}</p>
       </div>
+      <SplitBar people={n + 1} rows={rows} />
+      <ol className="divide-y divide-line">
+        {rows.map((row, i) => {
+          const [Icon, label, tint] = STATUS[row.status];
+          return (
+            <li key={row.address} className={`-mx-3 px-3 py-3 ${tint}`}>
+              <div className="flex flex-wrap justify-between gap-x-3">
+                <span className="min-w-0 font-medium">Payee {i + 1} <span className="font-mono text-sm font-normal text-ink-2" title={row.address}>{shortAddress(row.address)}</span></span>
+                <span className="min-w-0">{xlm(share)} XLM</span>
+              </div>
+              <div className="mt-1 flex flex-wrap items-center justify-between gap-x-3 text-sm">
+                <span className="flex items-center gap-1.5">
+                  <Icon size={16} aria-hidden="true" className={Icon === LoaderCircle ? 'animate-spin' : ''} />{label}
+                </span>
+                {row.hash && (
+                  <a id={i === lastPaid ? 'view-on-explorer' : undefined} className="link" href={explorer('tx', row.hash)} target="_blank" rel="noopener noreferrer">
+                    View payment <ExternalLink size={14} aria-hidden="true" /><span className="sr-only">(opens in a new tab)</span>
+                  </a>
+                )}
+              </div>
+              {row.status === 'failed' && <p className="mt-1 text-sm">{failureReason(row.error)}</p>}
+              {row.status === 'unconfirmed' && <p className="mt-1 text-sm">Sent, but not confirmed yet. Open the payment on the explorer before you pay again.</p>}
+            </li>
+          );
+        })}
+      </ol>
+      {busy ? (
+        <p className="text-sm text-ink-2">Keep this page open until all payments are finished.</p>
+      ) : confirmNew ? (
+        <div className="space-y-3">
+          <p className="font-medium">{people(n - paid)} not confirmed as paid. Start again anyway?</p>
+          <div className="flex flex-col gap-3 sm:flex-row">
+            <button type="button" className="btn btn-secondary" onClick={onNew}>Start a new split</button>
+            <button type="button" className="btn btn-primary" onClick={onKeep}>Keep this one</button>
+          </div>
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {k > 0 && (
+            <button type="button" className="btn btn-primary w-full" onClick={onRetry}>
+              {k === 1 ? `Pay payee ${rows.indexOf(open[0]) + 1}` : `Pay the ${k} unpaid people`} {xlm(share * BigInt(k))} XLM
+            </button>
+          )}
+          {paid === n ? (
+            <button type="button" className="btn btn-primary w-full" onClick={onNew}>Start a new split</button>
+          ) : !paid && !unsure ? (
+            <button type="button" className="btn btn-text w-full" onClick={onEdit}>Edit the split</button>
+          ) : (
+            <button type="button" className="btn btn-text w-full" onClick={onNew}>Start a new split</button>
+          )}
+        </div>
+      )}
     </div>
   );
 }

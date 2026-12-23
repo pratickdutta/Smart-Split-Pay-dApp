@@ -1,41 +1,6 @@
-import {
-  isConnected,
-  isAllowed,
-  setAllowed,
-  getAddress,
-  signTransaction,
-} from "@stellar/freighter-api";
-import { Horizon, TransactionBuilder, Networks, Asset, Operation, BASE_FEE } from "@stellar/stellar-sdk";
+import { Horizon } from "@stellar/stellar-sdk";
 // Initialize Stellar SDK for Testnet
 const server = new Horizon.Server("https://horizon-testnet.stellar.org");
-
-// ── White Belt: Freighter single-wallet connect (preserved) ──────────────────
-export const connectWallet = async () => {
-  try {
-    const connectedStatus = await isConnected();
-    if (!connectedStatus.isConnected) {
-      throw new Error("Freighter is not installed or connected");
-    }
-
-    let allowedStatus = await isAllowed();
-    if (!allowedStatus.isAllowed) {
-      await setAllowed();
-      allowedStatus = await isAllowed();
-    }
-
-    if (allowedStatus.isAllowed) {
-      const addressInfo = await getAddress();
-      if (addressInfo.error) {
-        throw new Error(addressInfo.error);
-      }
-      return addressInfo.address;
-    }
-    return null;
-  } catch (error) {
-    console.error("Error connecting wallet:", error);
-    throw error;
-  }
-};
 
 // ── Balance (shared White + Yellow Belt) ─────────────────────────────────────
 export const getAccountBalance = async (publicKey) => {
@@ -51,46 +16,34 @@ export const getAccountBalance = async (publicKey) => {
   }
 };
 
-// ── White Belt: Freighter-signed XLM payment (preserved) ─────────────────────
-export const sendPayment = async (senderPublicKey, destinationPublicKey, amount) => {
+export { disconnectKit } from "./walletKit";
+
+// ── Recent payments of one account (classic payments and contract transfers) ──
+export const getRecentPayments = async (publicKey, limit = 10) => {
+  let page;
   try {
-    const sourceAccount = await server.loadAccount(senderPublicKey);
-
-    const transaction = new TransactionBuilder(sourceAccount, {
-      fee: BASE_FEE,
-      networkPassphrase: Networks.TESTNET,
-    })
-      .addOperation(
-        Operation.payment({
-          destination: destinationPublicKey,
-          asset: Asset.native(),
-          amount: String(amount),
-        })
-      )
-      .setTimeout(30)
-      .build();
-
-    const xdr = transaction.toXDR();
-
-    const signedXdrResponse = await signTransaction(xdr, { network: "TESTNET" });
-
-    if (signedXdrResponse.error) {
-      throw new Error(signedXdrResponse.error || "Transaction signing failed");
-    }
-
-    const signedTransaction = TransactionBuilder.fromXDR(
-      signedXdrResponse.signedTxXdr,
-      Networks.TESTNET
-    );
-
-    const result = await server.submitTransaction(signedTransaction);
-    return result;
+    page = await server.payments().forAccount(publicKey).order("desc").limit(limit).call();
   } catch (error) {
-    console.error("Error sending payment:", error);
+    if (error.response?.status === 404) return []; // unfunded account
     throw error;
   }
+  return page.records.flatMap((r) => {
+    const changes = r.type === "invoke_host_function" ? r.asset_balance_changes || [] : [r];
+    return changes.flatMap((c, i) => {
+      const from = c.from || r.funder || r.source_account;
+      const to = c.to || r.account || r.into;
+      const amount = c.amount || r.starting_balance;
+      if (!amount || (from !== publicKey && to !== publicKey)) return [];
+      const sent = from === publicKey;
+      return [{
+        id: `${r.id}-${i}`,
+        sent,
+        amount,
+        asset: c.asset_type === "native" || r.type === "create_account" ? "XLM" : c.asset_code || "XLM",
+        counterparty: sent ? to : from,
+        time: r.created_at,
+        hash: r.transaction_hash,
+      }];
+    });
+  });
 };
-
-// ── Yellow Belt: re-export kit and soroban utilities ─────────────────────────
-export { openKitModal, signWithKit, disconnectKit } from "./walletKit";
-export { sacTransfer, fetchContractEvents, classifyError, CONTRACT_ID } from "./soroban";

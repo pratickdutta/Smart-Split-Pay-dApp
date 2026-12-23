@@ -32,28 +32,6 @@ export const initKit = () => {
 };
 
 /**
- * Open the built-in wallet picker modal (async).
- * Resolves with the connected public key string.
- */
-export const openKitModal = () => {
-  initKit();
-  return new Promise((resolve, reject) => {
-    StellarWalletsKit.openModal({
-      onWalletSelected: async (option) => {
-        try {
-          StellarWalletsKit.setWallet(option.id);
-          const { address } = await StellarWalletsKit.getAddress();
-          resolve(address);
-        } catch (err) {
-          reject(err);
-        }
-      },
-      onClosed: () => reject(new Error('user_closed')),
-    });
-  });
-};
-
-/**
  * Get list of supported wallets (for our custom picker UI fallback).
  * Returns array with { id, name, type, icon, isAvailable, url }.
  */

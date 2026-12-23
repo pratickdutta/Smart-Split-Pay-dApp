@@ -1,230 +1,166 @@
-import { useState, useEffect } from 'react';
-
-// ── White Belt components (unchanged) ────────────────────────────────────────
+import { useCallback, useEffect, useState } from 'react';
+import { ExternalLink } from 'lucide-react';
 import WalletConnect from './components/WalletConnect';
-import BalanceCard from './components/BalanceCard';
-import Background3D from './components/Background3D';
-import FreighterNotice from './components/FreighterNotice';
-
-// ── Yellow Belt components ────────────────────────────────────────────────────
 import WalletModal from './components/WalletModal';
+import BalanceCard from './components/BalanceCard';
 import ContractPanel from './components/ContractPanel';
 import ActivityFeed from './components/ActivityFeed';
-
-// ── Services ─────────────────────────────────────────────────────────────────
-import {
-  getAccountBalance,
-  disconnectKit,
-  classifyError,
-} from './services/stellar';
-
+import AmountFields from './components/AmountFields';
+import { getAccountBalance, disconnectKit } from './services/stellar';
 import { StellarWalletsKit, initKit } from './services/walletKit';
+import { CONTRACT_ID } from './services/soroban';
+import { explorer, formatXlm } from './services/format';
+import { formatStroops, shareStroops, toStroops } from './services/split';
 
-function App() {
-  // ── Shared state ─────────────────────────────────────────────────────────────
-  const [publicKey, setPublicKey] = useState(null);
-  const [balance, setBalance] = useState('0.00');
-  const [loading, setLoading] = useState(false);
+const saved = () => {
+  const address = localStorage.getItem('smartsplit_address');
+  const type = localStorage.getItem('smartsplit_walletType');
+  if (!address || !type) return null;
+  initKit();
+  StellarWalletsKit.setWallet(type);
+  return address;
+};
 
-  // ── Yellow Belt: multi-wallet modal state ────────────────────────────────────
-  const [showWalletModal, setShowWalletModal] = useState(false);
+const STEPS = [
+  ['Connect a wallet', 'Use Freighter, LOBSTR, Albedo or xBull.'],
+  ['Add the addresses', 'Enter the total and one Stellar address for each person you are paying.'],
+  ['Approve each payment', 'Your wallet asks once per person. You see each payment go through and get a link to it.'],
+];
 
-  // ── White Belt: Freighter missing notice ─────────────────────────────────────
-  const [showFreighterNotice, setShowFreighterNotice] = useState(false);
+const FACTS = [
+  ['Each person is paid separately', 'If one payment fails, the others are not reversed. You can retry only the unpaid ones.'],
+  ['Your keys stay in your wallet', 'Smart Split Pay prepares each payment. Only you can approve it.'],
+  ['This is a test network', 'You need a testnet account with test XLM. You can get some for free.'],
+];
 
-  // ── Orange Belt: Loading/Caching state ───────────────────────────────────────
-  const [isFetchingBalance, setIsFetchingBalance] = useState(false);
+export default function App() {
+  const [publicKey, setPublicKey] = useState(saved);
+  const [balance, setBalance] = useState({ state: 'loading' });
+  const [picking, setPicking] = useState(false);
+  const [running, setRunning] = useState(false);
+  const [version, setVersion] = useState(0);
+  // Landing example values. They carry over only when the visitor edits them.
+  const [split, setSplit] = useState(() => ({ total: publicKey ? '' : '120', people: 4, edited: false }));
 
-  // Auto-reconnect flow
+  const refresh = useCallback(() => setVersion(v => v + 1), []);
+
   useEffect(() => {
-    const savedAddress = localStorage.getItem('smartsplit_address');
-    const savedType = localStorage.getItem('smartsplit_walletType');
-    if (savedAddress && savedType) {
-      initKit();
-      StellarWalletsKit.setWallet(savedType);
-      setPublicKey(savedAddress);
-      updateBalance(savedAddress);
-    }
-  }, []);
+    if (!publicKey) return;
+    let stale = false;
+    setBalance(b => ({ ...b, refreshing: true }));
+    getAccountBalance(publicKey)
+      .then(value => { if (!stale) setBalance(value === 'Unfunded Account' ? { state: 'unfunded' } : { state: 'ok', value }); })
+      .catch(() => { if (!stale) setBalance({ state: 'error' }); });
+    return () => { stale = true; };
+  }, [publicKey, version]);
 
-  // ─────────────────────────────────────────────────────────────────────────────
-
-  const updateBalance = async (pk) => {
-    setIsFetchingBalance(true);
-    try {
-      const bal = await getAccountBalance(pk);
-      setBalance(bal);
-    } catch {
-      setBalance('Error');
-    } finally {
-      setIsFetchingBalance(false);
-    }
-  };
-
-  // ── Yellow Belt: open multi-wallet modal ─────────────────────────────────────
-  const handleConnect = () => {
-    setShowFreighterNotice(false);
-    setShowWalletModal(true);
-  };
-
-  // Called when user picks a wallet in WalletModal
-  const handleWalletConnected = async (address, err, walletType = 'freighter') => {
-    setShowWalletModal(false);
-    if (err || !address) {
-      const classified = classifyError(err || new Error('user_closed'));
-      if (classified.type === 'wallet_not_found') setShowFreighterNotice(true);
-      return;
-    }
-    setPublicKey(address);
-    // Cache the session
+  const connected = (address, walletType) => {
     localStorage.setItem('smartsplit_address', address);
     localStorage.setItem('smartsplit_walletType', walletType);
-    await updateBalance(address);
+    setPicking(false);
+    setBalance({ state: 'loading' });
+    if (!split.edited) setSplit({ total: '', people: 4, edited: false });
+    setPublicKey(address);
   };
 
-  const handleDisconnect = () => {
+  const disconnect = () => {
     disconnectKit();
+    ['smartsplit_address', 'smartsplit_walletType', 'smartsplit_events'].forEach(k => localStorage.removeItem(k));
     setPublicKey(null);
-    setBalance('0.00');
-    localStorage.removeItem('smartsplit_address');
-    localStorage.removeItem('smartsplit_walletType');
-    setShowFreighterNotice(false);
+    setSplit({ total: '120', people: 4, edited: false });
   };
 
-  // ── Yellow Belt: Contract Panel result handler ────────────────────────────────
-  const handleContractResult = ({ type, hash, errorType }) => {
-    if (type === 'success') {
-      setTimeout(() => updateBalance(publicKey), 5000);
-    }
-  };
+  const setTotal = (total) => setSplit(s => ({ ...s, total, edited: true }));
+  const setPeople = (people) => setSplit(s => ({ ...s, people, edited: true }));
+  const stroops = toStroops(split.total);
+  const each = stroops === null ? null : shareStroops(stroops, split.people);
 
   return (
-    <div className="min-h-screen" style={{ background: 'var(--bg-primary)', position: 'relative' }}>
-
-      {/* ── 3D animated background (White Belt, unchanged) ── */}
-      <Background3D />
-
-      {/* ── Freighter not-installed toast (White Belt, unchanged) ── */}
-      <FreighterNotice
-        show={showFreighterNotice}
-        onClose={() => setShowFreighterNotice(false)}
-      />
-
-      {/* ── Yellow Belt: Multi-wallet modal ── */}
-      {showWalletModal && (
-        <WalletModal
-          onConnected={handleWalletConnected}
-          onClose={() => setShowWalletModal(false)}
-        />
-      )}
-
-      {/* ── Ambient background blobs ── */}
-      <div className="fixed inset-0 pointer-events-none overflow-hidden" style={{ zIndex: 1 }} aria-hidden="true">
-        <div className="absolute -top-40 -left-40 w-96 h-96 rounded-full opacity-20"
-          style={{ background: 'radial-gradient(circle, rgba(0,212,255,0.3) 0%, transparent 70%)', filter: 'blur(60px)' }} />
-        <div className="absolute top-1/3 -right-32 w-80 h-80 rounded-full opacity-15"
-          style={{ background: 'radial-gradient(circle, rgba(124,58,237,0.4) 0%, transparent 70%)', filter: 'blur(60px)' }} />
-        <div className="absolute -bottom-32 left-1/3 w-72 h-72 rounded-full opacity-10"
-          style={{ background: 'radial-gradient(circle, rgba(59,130,246,0.4) 0%, transparent 70%)', filter: 'blur(80px)' }} />
-      </div>
-
-      {/* ── Main UI ── */}
-      <div className="relative min-h-screen flex flex-col items-center justify-start py-6 sm:py-10 px-4 sm:px-6" style={{ zIndex: 2 }}>
-
-        {/* Navbar */}
-        <nav className="w-full max-w-4xl mb-8 flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl flex items-center justify-center"
-              style={{ background: 'linear-gradient(135deg, #00d4ff 0%, #7c3aed 100%)', boxShadow: '0 0 20px rgba(0,212,255,0.3)' }}>
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
-                <path d="M12 2L2 7L12 12L22 7L12 2Z" stroke="white" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-                <path d="M2 17L12 22L22 17" stroke="white" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-                <path d="M2 12L12 17L22 12" stroke="white" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
-            </div>
-            <span className="font-display font-bold text-base tracking-tight" style={{ color: 'var(--text-primary)' }}>
-              SmartSplit
-            </span>
-          </div>
-
-          {/* Network badge */}
-          <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-full"
-            style={{ background: 'rgba(0,212,255,0.06)', border: '1px solid rgba(0,212,255,0.15)' }}>
-            <span className="w-2 h-2 rounded-full pulse-cyan" style={{ background: '#00d4ff', boxShadow: '0 0 8px rgba(0,212,255,0.8)' }} />
-            <span className="text-xs font-medium" style={{ color: '#00d4ff' }}>Stellar Testnet</span>
-          </div>
-        </nav>
-
-        {/* Hero */}
-        <div className="text-center mb-10 animate-slide-up">
-          <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full text-xs font-medium mb-5"
-            style={{ background: 'rgba(124,58,237,0.1)', border: '1px solid rgba(124,58,237,0.25)', color: '#a78bfa' }}>
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor">
-              <path d="M13 10V3L4 14h7v7l9-11h-7z" />
-            </svg>
-            Powered by Stellar Blockchain · Soroban Smart Contracts
-          </div>
-          <h1 className="font-display font-bold text-4xl sm:text-5xl leading-tight mb-3 gradient-text">
-            Smart Split &amp; Pay
-          </h1>
-          <p className="text-base max-w-sm mx-auto leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-            Split bills instantly, send XLM to anyone, and record splits on-chain via Soroban.
-          </p>
+    <div className="mx-auto flex min-h-screen max-w-[1120px] flex-col px-4 sm:px-6 lg:px-8">
+      <a href="#main" className="sr-only focus:not-sr-only focus:absolute focus:left-4 focus:top-4 focus:bg-surface focus:p-3">Skip to main content</a>
+      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-line py-4">
+        <div className="flex min-h-12 items-center gap-2">
+          <img src="/favicon.svg" alt="" width="28" height="20" />
+          <span className="font-bold">Smart Split Pay</span>
+          <span className="rounded border border-control px-2 py-0.5 text-sm font-medium text-ink-2">Testnet</span>
         </div>
+        {publicKey
+          ? <WalletConnect publicKey={publicKey} onDisconnect={disconnect} running={running} />
+          : <button type="button" className="btn btn-secondary hidden sm:inline-flex" onClick={() => setPicking(true)}>Connect wallet</button>}
+      </header>
 
-        {/* ── Layout: single column (disconnected) / two-column (connected) ── */}
-        <div className={`w-full ${publicKey ? 'max-w-4xl' : 'max-w-lg'} animate-slide-up`} style={{ animationDelay: '0.08s' }}>
-
-          {publicKey ? (
-            /* ── Connected: two-column layout ── */
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-              {/* Left column */}
-              <div className="space-y-4">
-                <WalletConnect
-                  publicKey={publicKey}
-                  onConnect={handleConnect}
-                  onDisconnect={handleDisconnect}
-                  loading={false}
-                />
-                <BalanceCard balance={balance} publicKey={publicKey} isLoading={isFetchingBalance} />
-                <ContractPanel
-                  publicKey={publicKey}
-                  onResult={handleContractResult}
-                />
-              </div>
-
-              {/* Right column */}
-              <div className="space-y-4">
-                <ActivityFeed />
-              </div>
-            </div>
-          ) : (
-            /* ── Disconnected: single column ── */
-            <div className="space-y-4">
-              <WalletConnect
-                publicKey={publicKey}
-                onConnect={handleConnect}
-                onDisconnect={handleDisconnect}
-                loading={false}
+      <main id="main" className="flex-1 py-8 sm:py-12">
+        {publicKey ? (
+          <div className="mx-auto grid max-w-[640px] gap-12 lg:max-w-none lg:grid-cols-[minmax(0,7fr)_minmax(0,4fr)]">
+            <div className="order-2 lg:order-1">
+              <ContractPanel
+                key={publicKey} publicKey={publicKey} balance={balance}
+                total={split.total} count={split.people} onTotal={setTotal} onCount={setPeople}
+                onFinished={refresh} onRunning={setRunning}
               />
             </div>
-          )}
-        </div>
+            {/* Below 1024px the balance sits above the form and payments below it. */}
+            <div className="contents lg:order-2 lg:block lg:space-y-12">
+              <div className="order-1"><BalanceCard balance={balance} onRefresh={refresh} /></div>
+              <div className="order-3"><ActivityFeed key={publicKey} publicKey={publicKey} version={version} /></div>
+            </div>
+          </div>
+        ) : (
+          <div className="mx-auto max-w-[640px] space-y-12 lg:max-w-none lg:space-y-[72px]">
+            <div className="grid items-start gap-8 lg:grid-cols-[minmax(0,5fr)_minmax(0,6fr)] lg:gap-16">
+              <div>
+                <h1 tabIndex={-1} className="text-[2.125rem] font-bold leading-[2.375rem] tracking-tight sm:text-5xl sm:leading-[3.25rem]">Split a bill and pay everyone their share</h1>
+                <p className="mt-4 max-w-[60ch] text-lg text-ink-2">Enter the total, choose how many people are sharing it, and send each person their part in XLM, from your own Stellar wallet.</p>
+                <button id="connect-wallet-button" type="button" className="btn btn-primary mt-6 w-full sm:w-auto" onClick={() => setPicking(true)}>Connect wallet</button>
+                <p className="mt-3 text-sm text-ink-2">Runs on the Stellar testnet. Test XLM has no real value.</p>
+              </div>
+              <section className="sheet space-y-4" aria-labelledby="try-h">
+                <h2 id="try-h" className="text-2xl font-bold tracking-tight">Try a split</h2>
+                <AmountFields total={split.total} people={split.people} onTotal={setTotal} onPeople={setPeople} />
+                {each !== null && (
+                  <p className="text-ink-2">You keep {formatXlm(formatStroops(stroops - each * BigInt(split.people - 1)))} XLM and send {formatXlm(formatStroops(each * BigInt(split.people - 1)))} XLM.</p>
+                )}
+                <button type="button" className="btn btn-primary w-full" onClick={() => setPicking(true)}>Connect wallet to pay</button>
+              </section>
+            </div>
+            <section aria-labelledby="how-h">
+              <h2 id="how-h" className="text-lg font-semibold">How it works</h2>
+              <ol className="mt-6 grid gap-6 lg:grid-cols-3">
+                {STEPS.map(([title, text], i) => (
+                  <li key={title}>
+                    <span className="text-lg font-semibold text-petrol">{i + 1}</span>
+                    <h3 className="mt-1 text-lg font-semibold">{title}</h3>
+                    <p className="mt-1 text-ink-2">{text}</p>
+                  </li>
+                ))}
+              </ol>
+            </section>
+            <section aria-labelledby="before-h">
+              <h2 id="before-h" className="text-lg font-semibold">Before you start</h2>
+              <dl className="mt-4 divide-y divide-line">
+                {FACTS.map(([term, text], i) => (
+                  <div key={term} className="grid gap-1 py-4 lg:grid-cols-12 lg:gap-6">
+                    <dt className="font-semibold lg:col-span-4">{term}</dt>
+                    <dd className="text-ink-2 lg:col-span-8">
+                      {text}
+                      {i === 2 && <> <a className="link" href="https://lab.stellar.org/account/fund" target="_blank" rel="noopener noreferrer">Get test XLM <ExternalLink size={14} aria-hidden="true" /></a></>}
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+            </section>
+          </div>
+        )}
+      </main>
 
-        {/* Footer */}
-        <footer className="mt-12 text-center">
-          <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-            Built on{' '}
-            <a href="https://stellar.org" target="_blank" rel="noopener noreferrer"
-              style={{ color: 'var(--text-secondary)' }} className="hover:text-white transition-colors">
-              Stellar
-            </a>
-            {' '}· Soroban Smart Contracts · Testnet only · Not financial advice
-          </p>
-        </footer>
-      </div>
+      <footer className="flex flex-wrap justify-between gap-2 border-t border-line py-6 text-sm text-ink-2">
+        <span>Built on Stellar. Testnet only.</span>
+        <a className="link" href={explorer('contract', CONTRACT_ID)} target="_blank" rel="noopener noreferrer">
+          View the contract on the explorer <ExternalLink size={14} aria-hidden="true" />
+        </a>
+      </footer>
+
+      {picking && !publicKey && <WalletModal onConnected={connected} onClose={() => setPicking(false)} />}
     </div>
   );
 }
-
-export default App;
