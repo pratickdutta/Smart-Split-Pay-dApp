@@ -60,7 +60,7 @@ export default function ContractPanel({ publicKey, balance, total, count, onTota
         rows,
         (to, onStage) => sacTransfer(publicKey, to, amount, { onStage }),
         (next) => {
-          setRun({ rows: next, share: });
+          setRun({ rows: next, share: amount });
           const i = next.findIndex(r => ['signing', 'failed'].includes(r.status));
           if (next[i]?.status === 'signing') setAnnounce(`Approve the payment to payee ${i + 1} in your wallet.`);
           if (next[i]?.status === 'failed') setAnnounce(`Payee ${i + 1} not paid. ${failureReason(next[i].error)}`);
